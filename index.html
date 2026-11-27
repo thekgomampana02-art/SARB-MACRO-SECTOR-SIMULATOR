@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SARB Macro-to-Sector Impact Simulator</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 24px; background: #0f172a; color: #e2e8f0; }
+    .container { max-width: 1050px; margin: auto; }
+    h1 { margin-bottom: 4px; color: #38bdf8; }
+    .sub { color: #94a3b8; margin-bottom: 20px; font-size: 14px; }
+    .grid { display: grid; grid-template-columns: 1fr 1.4fr; gap: 20px; }
+    .card { background: #1e293b; padding: 18px; border-radius: 10px; border: 1px solid #334155; }
+    label { display: block; font-size: 12px; color: #cbd5e1; margin-top: 10px; }
+    input, select { width: 100%; padding: 8px; margin-top: 4px; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; box-sizing: border-box; }
+    .presets { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    button { padding: 8px 12px; border-radius: 6px; border: none; cursor: pointer; font-weight: 600; background: #0284c7; color: white; }
+    button.secondary { background: #334155; color: #e2e8f0; }
+    button.run { width: 100%; margin-top: 14px; padding: 10px; background: #10b981; font-size: 14px; }
+    .kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 16px; }
+    .kpi { background: #0f172a; padding: 12px; border-radius: 8px; border: 1px solid #334155; }
+    .kpi .title { font-size: 11px; color: #94a3b8; }
+    .kpi .val { font-size: 18px; font-weight: bold; margin-top: 4px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
+    th, td { padding: 8px; border-bottom: 1px solid #334155; text-align: right; }
+    th:first-child, td:first-child { text-align: left; }
+    .neg { color: #f87171; }
+    .pos { color: #34d399; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>SARB Macro-to-Sector Impact Simulator</h1>
+    <div class="sub">
+      Baseline Reference: SARB Repo {{ baseline.repo_rate_pct }}% (Prime {{ baseline.prime_rate_pct }}%) · StatsSA CPI {{ baseline.cpi_yoy_pct }}% · USD/ZAR ~{{ baseline.usd_zar }}
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h3>Business & Macro Shock Inputs</h3>
+        <label>Sector</label>
+        <select id="sector">
+          {% for key, sec in sectors.items() %}
+            <option value="{{ key }}">{{ sec.label }}</option>
+          {% endfor %}
+        </select>
+
+        <label>Quarterly Revenue (ZAR)</label>
+        <input id="quarterly_revenue" type="number" value="1500000" step="50000" />
+
+        <label>Baseline Operating Margin (%)</label>
+        <input id="operating_margin_pct" type="number" value="14.0" step="0.5" />
+
+        <label>Floating-Rate Debt (ZAR)</label>
+        <input id="floating_debt" type="number" value="750000" step="25000" />
+
+        <label>Import / FX Cost Exposure (%)</label>
+        <input id="import_share_pct" type="number" value="30" step="5" />
+
+        <label>SARB Repo Shock (bps, e.g. 50 or -25)</label>
+        <input id="repo_shock_bps" type="number" value="50" step="25" />
+
+        <label>ZAR Depreciation Shock (%, positive = weaker ZAR)</label>
+        <input id="fx_shock_pct" type="number" value="5.0" step="0.5" />
+
+        <label>Inflation / Cost Shock (% pts)</label>
+        <input id="cpi_shock_pct_pts" type="number" value="1.0" step="0.25" />
+
+        <div class="presets">
+          <button type="button" class="secondary" onclick="setPreset(50, 4, 0.8)">+50 bps Hike</button>
+          <button type="button" class="secondary" onclick="setPreset(-25, -2, -0.3)">-25 bps Cut</button>
+          <button type="button" class="secondary" onclick="setPreset(25, 10, 1.5)">ZAR Selloff +10%</button>
+        </div>
+
+        <button type="button" class="run" onclick="runSim()">Run 4-Quarter Simulation</button>
+      </div>
+
+      <div class="card">
+        <h3 id="resultTitle">4-Quarter Simulated Impact</h3>
+        <div class="kpis">
+          <div class="kpi">
+            <div class="title">4Q Operating Profit Δ</div>
+            <div class="val" id="kpiEbit">R 0</div>
+          </div>
+          <div class="kpi">
+            <div class="title">4Q Extra Interest Cost</div>
+            <div class="val" id="kpiInterest">R 0</div>
+          </div>
+          <div class="kpi">
+            <div class="title">4Q Net Pre-Tax Δ</div>
+            <div class="val" id="kpiNet">R 0</div>
+          </div>
+        </div>
+
+        <table>
+          <thead>
+            <tr>
+              <th>Quarter</th>
+              <th>Sim Revenue</th>
+              <th>Sim EBIT</th>
+              <th>Op Margin</th>
+              <th>Net Δ (ZAR)</th>
+            </tr>
+          </thead>
+          <tbody id="qBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const fmtZar = (n) => "R " + Number(n).toLocaleString("en-ZA", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+    function setPreset(repo, fx, cpi) {
+      document.getElementById("repo_shock_bps").value = repo;
+      document.getElementById("fx_shock_pct").value = fx;
+      document.getElementById("cpi_shock_pct_pts").value = cpi;
+      runSim();
+    }
+
+    async function runSim() {
+      const payload = {
+        sector: document.getElementById("sector").value,
+        quarterly_revenue: document.getElementById("quarterly_revenue").value,
+        operating_margin_pct: document.getElementById("operating_margin_pct").value,
+        floating_debt: document.getElementById("floating_debt").value,
+        import_share_pct: document.getElementById("import_share_pct").value,
+        repo_shock_bps: document.getElementById("repo_shock_bps").value,
+        fx_shock_pct: document.getElementById("fx_shock_pct").value,
+        cpi_shock_pct_pts: document.getElementById("cpi_shock_pct_pts").value,
+      };
+
+      const res = await fetch("/api/simulate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+
+      document.getElementById("resultTitle").textContent =
+        `${data.sector_label} — Q4 Margin: ${data.summary.q4_operating_margin_pct}% (Base: ${data.summary.base_operating_margin_pct}%)`;
+
+      const ebitEl = document.getElementById("kpiEbit");
+      const intEl = document.getElementById("kpiInterest");
+      const netEl = document.getElementById("kpiNet");
+
+      ebitEl.textContent = fmtZar(data.summary["4q_ebit_impact"]);
+      ebitEl.className = "val " + (data.summary["4q_ebit_impact"] >= 0 ? "pos" : "neg");
+
+      intEl.textContent = fmtZar(data.summary["4q_extra_interest"]);
+      intEl.className = "val " + (data.summary["4q_extra_interest"] <= 0 ? "pos" : "neg");
+
+      netEl.textContent = fmtZar(data.summary["4q_net_pre_tax_impact"]);
+      netEl.className = "val " + (data.summary["4q_net_pre_tax_impact"] >= 0 ? "pos" : "neg");
+
+      const tbody = document.getElementById("qBody");
+      tbody.innerHTML = data.quarters.map(q => {
+        const cls = q.net_pre_tax_delta >= 0 ? "pos" : "neg";
+        return `<tr>
+          <td>${q.quarter}</td>
+          <td>${fmtZar(q.revenue)}</td>
+          <td>${fmtZar(q.ebit)}</td>
+          <td>${q.op_margin_pct}%</td>
+          <td class="${cls}">${fmtZar(q.net_pre_tax_delta)}</td>
+        </tr>`;
+      }).join("");
+    }
+
+    runSim();
+  </script>
+</body>
+</html>
